@@ -124,6 +124,25 @@
 })();
 
 // ---------------------------------------------------------------------------------------------
+// Volumen atascado bajo (2026-12-02): la app baja la musica mientras Google Maps habla, pero Maps
+// deja su canal de voz abierto en silencio y al cambiar de cancion la app lo vuelve a ver y baja la
+// musica "para siempre" (hasta que suena una notificacion). Una indicacion de Maps dura pocos
+// segundos: la bajada de volumen ahora se deshace sola a los 10 s.
+(function sabDuckGuard(){
+  var orig = window.__splDuck;
+  if (typeof orig !== 'function') { setTimeout(sabDuckGuard, 2000); return; }
+  if (orig.__sabGuard) return;
+  var timer = 0;
+  var guarded = function(on){
+    clearTimeout(timer);
+    if (on) timer = setTimeout(function(){ try { orig(false); } catch (e) {} }, 10000);
+    return orig(on);
+  };
+  guarded.__sabGuard = true;
+  window.__splDuck = guarded;
+})();
+
+// ---------------------------------------------------------------------------------------------
 // Hora en punto (2026-11-14): mientras suena musica, a cada hora en punto una voz dice la hora
 // ("Son las tres de la tarde en punto") bajando un momento la musica. Se activa/desactiva en el
 // panel de la llave ("Decir la hora en punto"); al activarlo dice la hora actual como prueba.
