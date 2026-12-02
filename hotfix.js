@@ -143,6 +143,85 @@
 })();
 
 // ---------------------------------------------------------------------------------------------
+// Boton "Reparar Spoti" en Android Auto (2026-12-02): fila con una llave inglesa arriba del todo en
+// Inicio (al lado de "Tu cola") y en la cola. Al tocarla: devuelve el volumen normal, recarga el
+// reproductor y sigue sonando. Sirve para cualquier cuelgue sin tocar el movil ni el Bluetooth.
+(function sabCarRepair(){
+  var ID = 'sab:fix';
+  var ITEM = {id: ID, name: 'Reparar Spoti', subtitle: 'Volumen normal y recargar sin cortar',
+    image: 'https://raw.githubusercontent.com/abgelillo571/spotiabge/main/aa/reparar.png', playable: true};
+
+  function log(m){
+    try {
+      var l = JSON.parse(localStorage.getItem('sab_watch_log') || '[]');
+      l.push(new Date().toISOString().slice(5, 19) + ' ' + m);
+      localStorage.setItem('sab_watch_log', JSON.stringify(l.slice(-60)));
+    } catch (e) {}
+    try { AndBridge.dbg('w', 'carfix ' + m); } catch (e) {}
+  }
+
+  window.sabCarFix = function(){
+    var t = 0;
+    try { t = +(sessionStorage.getItem('sab_carfix_at') || 0); } catch (e) {}
+    try { window.__splDuck && window.__splDuck(false); } catch (e) {}   // volumen normal ya
+    if (Date.now() - t < 15000) { log('reparar pulsado otra vez, ya se esta recargando'); return; }
+    log('reparar desde el coche -> volumen normal + recarga');
+    try {
+      sessionStorage.setItem('sab_carfix_at', String(Date.now()));
+      sessionStorage.removeItem('sab_recover_at');
+      sessionStorage.setItem('sab_pending_play', JSON.stringify({req: {resume: true}, t: Date.now()}));
+      localStorage.setItem('sab_intent', JSON.stringify({want: true, t: Date.now()}));
+    } catch (e) {}
+    try { AndBridge.wakeUp(); } catch (e) {}
+    setTimeout(function(){ location.reload(); }, 400);
+  };
+
+  function withRow(id, items){
+    items = (items || []).filter(function(x){ return x && x.id !== ID; });
+    var row = JSON.parse(JSON.stringify(ITEM));
+    if (id === 'home') {
+      // same group as "Tu cola" so both sit together at the top
+      row.group = (items[0] && items[0].group) || 'Accesos rápidos';
+      items.splice(items.length && items[0].id === 'queue' ? 1 : 0, 0, row);
+    } else items.unshift(row);
+    return items;
+  }
+
+  // the app re-injects its Android Auto script now and then, which replaces these functions:
+  // re-wrap whenever that happens (keeping __sabBase so sab_aa keeps chaining to the original)
+  function wrap(){
+    var f = window.fetchMediaItems;
+    if (typeof f === 'function' && !f.__sabFix) {
+      var wf = function(id){
+        if ((id === 'home' || id === 'queue') && window.__sabCap && !window.__sabCap[id]) {
+          window.__sabCap[id] = function(items){
+            try { AndBridge.onMediaItemsLoaded(id, JSON.stringify(withRow(id, items))); } catch (e) {}
+          };
+        }
+        return f.apply(this, arguments);
+      };
+      wf.__sabBase = f.__sabBase || f;
+      wf.__sabFix = true;
+      window.fetchMediaItems = wf;
+    }
+    var p = window.playFromUri;
+    if (typeof p === 'function' && !p.__sabFix) {
+      var wp = function(uri){
+        if (uri === ID) return window.sabCarFix();
+        return p.apply(this, arguments);
+      };
+      wp.__sabBase = p.__sabBase || p;
+      wp.__sabFix = true;
+      window.playFromUri = wp;
+    }
+  }
+  if (window.__sabCarRepair) return;
+  window.__sabCarRepair = true;
+  wrap();
+  setInterval(wrap, 3000);
+})();
+
+// ---------------------------------------------------------------------------------------------
 // Hora en punto (2026-11-14): mientras suena musica, a cada hora en punto una voz dice la hora
 // ("Son las tres de la tarde en punto") bajando un momento la musica. Se activa/desactiva en el
 // panel de la llave ("Decir la hora en punto"); al activarlo dice la hora actual como prueba.
