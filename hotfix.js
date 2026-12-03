@@ -11,6 +11,74 @@
 //
 // Debe ser seguro ejecutarlo varias veces.
 
+var SAB_HOTFIX_VER = '2026-12-03a';
+
+// ---------------------------------------------------------------------------------------------
+// Registro comun (se ve en el panel de la llave) y version del parche
+window.__sabHotfixVer = SAB_HOTFIX_VER;
+window.sabLog = window.sabLog || function(m){
+  try {
+    var l = JSON.parse(localStorage.getItem('sab_watch_log') || '[]');
+    var d = new Date(), p = function(n){ return (n < 10 ? '0' : '') + n; };
+    l.push(p(d.getDate()) + '/' + p(d.getMonth() + 1) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + ' ' + m);
+    localStorage.setItem('sab_watch_log', JSON.stringify(l.slice(-80)));
+  } catch (e) {}
+  try { AndBridge.dbg('w', 'hotfix ' + m); } catch (e) {}
+};
+
+// ---------------------------------------------------------------------------------------------
+// Auto-actualizacion (2026-12-03): antes el parche solo se aplicaba al recargar la pagina, y la app
+// puede pasar dias sin recargarse. Ahora cada 20 min mira si hay version nueva y la aplica al momento,
+// sin cortar la musica.
+try {
+(function sabAutoUpdate(){
+  if (window.__sabAutoUpd) return;
+  window.__sabAutoUpd = true;
+  var DEF = 'https://raw.githubusercontent.com/abgelillo571/spotiabge/main/hotfix.js';
+  function check(){
+    var u = window.sabHotfixUrl ? window.sabHotfixUrl() : DEF;
+    if (!u) return;
+    var f = window.oriFetch || window.fetch.bind(window);
+    f(u + (u.indexOf('?') < 0 ? '?' : '&') + 't=' + Date.now(), {credentials: 'omit', cache: 'no-store'})
+      .then(function(r){ return r.ok ? r.text() : null; })
+      .then(function(c){
+        var m = c && c.match(/SAB_HOTFIX_VER = '([^']+)'/);
+        if (!m || m[1] === window.__sabHotfixVer) return;
+        try { localStorage.setItem('sab_hotfix_code', c); localStorage.setItem('sab_hotfix_at', String(Date.now())); } catch (e) {}
+        window.sabLog('parche nuevo ' + m[1] + ' (antes ' + window.__sabHotfixVer + ')');
+        try { (new Function(c))(); window.__sabHotfixRan = 'auto ' + m[1]; }
+        catch (e) { window.__sabHotfixErr = 'auto: ' + e; }
+      })
+      .catch(function(){});
+  }
+  setTimeout(check, 20000);
+  setInterval(check, 20 * 60000);
+})();
+} catch (e) { window.sabLog('error en sabAutoUpdate: ' + e); }
+
+// ---------------------------------------------------------------------------------------------
+// Panel de la llave: version del parche y ultimas lineas del registro (para hacer captura si algo falla)
+try {
+(function sabPanelInfo(){
+  if (window.__sabPanelInfo) return;
+  window.__sabPanelInfo = true;
+  setInterval(function(){
+    var h = document.getElementById('sab-host'), r = h && h.shadowRoot, card = r && r.querySelector('.card');
+    if (!card) return;
+    var box = r.querySelector('[data-a=hfinfo]');
+    if (!box) {
+      box = document.createElement('div');
+      box.className = 'hint'; box.setAttribute('data-a', 'hfinfo');
+      box.style.cssText = 'font-size:11px;line-height:1.35;white-space:pre-wrap;max-height:9em;overflow:auto;opacity:.85';
+      card.appendChild(box);
+    }
+    var l = [];
+    try { l = JSON.parse(localStorage.getItem('sab_watch_log') || '[]'); } catch (e) {}
+    box.textContent = 'Parche ' + window.__sabHotfixVer + '\n' + l.slice(-12).reverse().join('\n');
+  }, 2000);
+})();
+} catch (e) { window.sabLog('error en sabPanelInfo: ' + e); }
+
 // ---------------------------------------------------------------------------------------------
 // Vigilante anti-cuelgues (2026-11-14): con la pantalla apagada el reproductor web a veces se
 // queda "sonando" sin avanzar o atascado al final de una cancion, y el boton del auricular ya no
@@ -18,6 +86,7 @@
 //   1) pausa+play   2) siguiente cancion si esta atascada al final   3) recarga y sigue sonando.
 // Nunca pelea contra una pausa tuya (auricular, desconexion BT, coche) ni contra otro dispositivo.
 // Guarda un registro en localStorage 'sab_watch_log' para diagnosticar luego.
+try {
 (function sabWatchdog(){
   if (window.__sabWatch) return;
   if (typeof window.actPlayPause !== 'function' || typeof window.splIsPlaying !== 'function') {
@@ -28,14 +97,7 @@
   var S = window.__sabWatchState = {want: false, lastPos: -1, sameSince: 0, step: 0, lastAct: 0, userPauseAt: 0};
   var TICK = 5000, STUCK = 25000, GAP = 20000;
 
-  function log(m){
-    try {
-      var l = JSON.parse(localStorage.getItem('sab_watch_log') || '[]');
-      l.push(new Date().toISOString().slice(5, 19) + ' ' + m);
-      localStorage.setItem('sab_watch_log', JSON.stringify(l.slice(-60)));
-    } catch (e) {}
-    try { AndBridge.dbg('w', 'watchdog ' + m); } catch (e) {}
-  }
+  function log(m){ try { window.sabLog(m); } catch (e) {} }
   window.sabWatchLog = function(){ try { return JSON.parse(localStorage.getItem('sab_watch_log') || '[]'); } catch (e) { return []; } };
 
   // remember what the user asked for (headset / car / notification all go through actPlayPause)
@@ -122,43 +184,51 @@
     try { document.querySelectorAll('iframe[src*="recaptcha"]').forEach(function(f){ f.remove(); }); } catch (e) {}
   }, 30000);
 })();
+} catch (e) { window.sabLog('error en sabWatchdog: ' + e); }
 
 // ---------------------------------------------------------------------------------------------
 // Volumen atascado bajo (2026-12-02): la app baja la musica mientras Google Maps habla, pero Maps
 // deja su canal de voz abierto en silencio y al cambiar de cancion la app lo vuelve a ver y baja la
 // musica "para siempre" (hasta que suena una notificacion). Una indicacion de Maps dura pocos
 // segundos: la bajada de volumen ahora se deshace sola a los 10 s.
+try {
 (function sabDuckGuard(){
   var orig = window.__splDuck;
   if (typeof orig !== 'function') { setTimeout(sabDuckGuard, 2000); return; }
   if (orig.__sabGuard) return;
-  var timer = 0;
+  var timer = 0, since = 0;
   var guarded = function(on){
     clearTimeout(timer);
-    if (on) timer = setTimeout(function(){ try { orig(false); } catch (e) {} }, 10000);
+    if (on) {
+      if (!since) { since = Date.now(); window.sabLog('musica bajada (Maps / asistente)'); }
+      timer = setTimeout(function(){
+        since = 0;
+        window.sabLog('bajada atascada -> volumen normal a los 10 s');
+        try { orig(false); } catch (e) {}
+      }, 10000);
+    } else if (since) {
+      window.sabLog('volumen normal tras ' + Math.round((Date.now() - since) / 1000) + ' s');
+      since = 0;
+    }
     return orig(on);
   };
   guarded.__sabGuard = true;
   window.__splDuck = guarded;
+  window.sabLog('proteccion de volumen activa');
 })();
+} catch (e) { window.sabLog('error en sabDuckGuard: ' + e); }
 
 // ---------------------------------------------------------------------------------------------
 // Boton "Reparar Spoti" en Android Auto (2026-12-02): fila con una llave inglesa arriba del todo en
 // Inicio (al lado de "Tu cola") y en la cola. Al tocarla: devuelve el volumen normal, recarga el
 // reproductor y sigue sonando. Sirve para cualquier cuelgue sin tocar el movil ni el Bluetooth.
+try {
 (function sabCarRepair(){
   var ID = 'sab:fix';
   var ITEM = {id: ID, name: 'Reparar Spoti', subtitle: 'Volumen normal y recargar sin cortar',
     image: 'https://raw.githubusercontent.com/abgelillo571/spotiabge/main/aa/reparar.png', playable: true};
 
-  function log(m){
-    try {
-      var l = JSON.parse(localStorage.getItem('sab_watch_log') || '[]');
-      l.push(new Date().toISOString().slice(5, 19) + ' ' + m);
-      localStorage.setItem('sab_watch_log', JSON.stringify(l.slice(-60)));
-    } catch (e) {}
-    try { AndBridge.dbg('w', 'carfix ' + m); } catch (e) {}
-  }
+  function log(m){ try { window.sabLog(m); } catch (e) {} }
 
   window.sabCarFix = function(){
     var t = 0;
@@ -219,12 +289,21 @@
   window.__sabCarRepair = true;
   wrap();
   setInterval(wrap, 3000);
+  // Android Auto keeps Inicio cached in memory: ask for it again so the cache gets the new row
+  var tries = 0, iv = setInterval(function(){
+    if (++tries > 60) { clearInterval(iv); return; }
+    if (!window.spotAuthToken || !window.__sabCap || !(window.fetchMediaItems && window.fetchMediaItems.__sabFix)) return;
+    clearInterval(iv);
+    try { window.fetchMediaItems('home'); } catch (e) {}
+  }, 3000);
 })();
+} catch (e) { window.sabLog('error en sabCarRepair: ' + e); }
 
 // ---------------------------------------------------------------------------------------------
 // Hora en punto (2026-11-14): mientras suena musica, a cada hora en punto una voz dice la hora
 // ("Son las tres de la tarde en punto") bajando un momento la musica. Se activa/desactiva en el
 // panel de la llave ("Decir la hora en punto"); al activarlo dice la hora actual como prueba.
+try {
 (function sabHourly(){
   if (window.__sabHourly) return;
   window.__sabHourly = true;
@@ -280,3 +359,4 @@
     card.insertBefore(hint, det); card.insertBefore(b, hint);
   }, 2000);
 })();
+} catch (e) { window.sabLog('error en sabHourly: ' + e); }
