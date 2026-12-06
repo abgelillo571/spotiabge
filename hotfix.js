@@ -11,7 +11,7 @@
 //
 // Debe ser seguro ejecutarlo varias veces.
 
-var SAB_HOTFIX_VER = '2026-12-03a';
+var SAB_HOTFIX_VER = '2026-12-06b';
 
 // ---------------------------------------------------------------------------------------------
 // Registro comun (se ve en el panel de la llave) y version del parche
@@ -78,6 +78,334 @@ try {
   }, 2000);
 })();
 } catch (e) { window.sabLog('error en sabPanelInfo: ' + e); }
+
+// ---------------------------------------------------------------------------------------------
+try {
+// Menu de los 3 puntos (2026-12-06). Spotify cambio el menu a "react-aria" (div[role=menu] con
+// menuRow) y los scripts de la app buscaban ul[role=menu]: el menu salia flotando descolocado
+// (pensado para 1920 px) y sin "Descargar". Aqui: hoja desde abajo a todo el ancho, fondo oscuro
+// que cierra al tocarlo, cabecera con la cancion, submenus ("Anadir a lista") tambien como hoja,
+// opcion "Descargar" y el boton atras del movil la cierra.
+(function sabMenuSheet(){
+  if (window.__sabMenuSheet) return;
+  window.__sabMenuSheet = true;
+  var ROOT = '[data-tippy-root]:has(> #context-menu > [data-encore-id="menu"])';
+  var MENU = '#context-menu > [data-encore-id="menu"]';
+  var POP = '[data-encore-id="popover"]:has([role="menu"])';
+  var css =
+    ROOT + '{position:fixed!important;inset:auto 0 0 0!important;transform:none!important;margin:0!important;width:100%!important;max-width:100%!important;z-index:2147483646!important}' +
+    ROOT + ' #context-menu{width:100%!important;max-width:100%!important}' +
+    MENU + '{width:100%!important;max-width:100%!important;min-width:0!important;max-height:62vh!important;overflow-y:auto!important;overscroll-behavior:contain;' +
+      'border-radius:18px 18px 0 0!important;box-shadow:0 -10px 40px rgba(0,0,0,.65)!important;padding:4px 0 calc(14px + env(safe-area-inset-bottom,0px))!important;background:#1f1f1f!important;scrollbar-width:none}' +
+    MENU + '::-webkit-scrollbar{display:none}' +
+    MENU + '::before{content:"";display:block;width:36px;height:4px;border-radius:2px;background:rgba(255,255,255,.28);margin:8px auto 6px}' +
+    MENU + ' [data-encore-id="menuRow"]{min-height:48px!important;padding-block:10px!important;padding-inline:16px!important}' +
+    MENU + ' [data-encore-id="menuRow"] [aria-hidden="true"]:has(> [data-encore-id="text"]){display:none!important}' + // atajos de teclado (P, L, Alt+A)
+    POP + '{position:fixed!important;inset:auto 0 0 0!important;transform:none!important;width:100%!important;max-width:100%!important;max-height:70vh!important;z-index:2147483647!important;' +
+      'border-radius:18px 18px 0 0!important;box-shadow:0 -10px 40px rgba(0,0,0,.7)!important;padding-bottom:calc(10px + env(safe-area-inset-bottom,0px))!important;overflow-y:auto!important}' +
+    POP + ' [data-encore-id="menuRow"]{min-height:46px!important;padding-inline:16px!important}' +
+    '#sab-menu-dim{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:2147483645;animation:sabDim .15s ease-out}' +
+    '[data-sab-hid]{visibility:hidden!important}' + // the app's floating player bar sits above everything
+    '.sab-menu-dl{display:flex!important;align-items:center;gap:12px;color:#fff;cursor:pointer;-webkit-tap-highlight-color:transparent}' +
+    '.sab-menu-dl:active{background:rgba(255,255,255,.1)}' +
+    '.sab-menu-dl svg{width:16px;height:16px;flex-shrink:0;fill:currentColor}' +
+    '@keyframes sabDim{from{opacity:0}to{opacity:1}}' +
+    '.sab-menu-head{display:flex;align-items:center;gap:12px;padding:2px 16px 12px;margin-bottom:4px;border-bottom:1px solid rgba(255,255,255,.1)}' +
+    '.sab-menu-head img{width:48px;height:48px;border-radius:6px;object-fit:cover;flex-shrink:0;background:rgba(255,255,255,.08)}' +
+    '.sab-menu-head div{min-width:0;flex:1}' +
+    '.sab-menu-head b{display:block;font-size:15px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+    '.sab-menu-head span{display:block;font-size:12px;color:rgba(255,255,255,.6);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}';
+  var st = document.createElement('style');
+  st.id = 'sab-menu-style';
+  st.textContent = css;
+  (document.head || document.documentElement).appendChild(st);
+
+  var DL = 'M8 1a1 1 0 0 1 1 1v6.586l2.293-2.293a1 1 0 1 1 1.414 1.414l-4 4a1 1 0 0 1-1.414 0l-4-4a1 1 0 1 1 1.414-1.414L7 8.586V2a1 1 0 0 1 1-1zM2 13a1 1 0 0 1 1-1h10a1 1 0 1 1 0 2H3a1 1 0 0 1-1-1z';
+  var open = false;
+
+  function menu(){ return document.querySelector(MENU); }
+  function esc(){
+    var m = document.querySelector('[data-tippy-root] [role="menu"]:last-of-type') || menu();
+    if (!m) return;
+    var k = {key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true};
+    m.dispatchEvent(new KeyboardEvent('keydown', k));
+    m.dispatchEvent(new KeyboardEvent('keyup', k));
+  }
+  function close(){
+    // a submenu closes first, then the main menu
+    var pops = document.querySelectorAll(POP);
+    esc();
+    setTimeout(function(){ if (pops.length && menu()) esc(); }, 120);
+    setTimeout(function(){ if (menu()) { var b = document.querySelector('[data-context-menu-open="true"]'); if (b) b.click(); } }, 400);
+  }
+  window.__splCloseCtxSheet = close;
+
+  function notify(v){
+    if (v === open) return;
+    open = v;
+    try { if (window.AndBridge && AndBridge.ctxMenuState) AndBridge.ctxMenuState(v); } catch (e) {}
+  }
+
+  function track(){
+    var t = window.__splMenuTrack;
+    if (t && t.trackId) return t;
+    var b = document.querySelector('[data-context-menu-open="true"]');
+    var row = b && b.closest('[data-testid="tracklist-row"]');
+    if (!row) return null;
+    var a = row.querySelector('a[href*="/track/"]'), img = row.querySelector('img');
+    var m = a && (a.getAttribute('href') || '').match(/\/track\/([A-Za-z0-9]+)/);
+    if (!m) return null;
+    var arts = [].map.call(row.querySelectorAll('a[href*="/artist/"]'), function(x){ return (x.textContent || '').trim(); });
+    var al = row.querySelector('a[href*="/album/"]');
+    return {trackId: m[1], title: (a.textContent || '').trim(), artist: arts.filter(function(x, i){ return x && arts.indexOf(x) === i; }).join(', '),
+      album: al ? (al.textContent || '').trim() : '', cover: img ? (img.currentSrc || img.src || '').replace(/ab67616d0000[0-9a-f]{4}/i, 'ab67616d0000b273') : ''};
+  }
+
+  // album pages: rows have no cover, use the page header's
+  function pageCover(){
+    var hd = document.querySelector('[data-testid="entity-header"], [data-testid="album-page"] header, main header');
+    var i = hd && hd.querySelector('img');
+    return i ? (i.currentSrc || i.src || '').replace(/ab67616d0000[0-9a-f]{4}/i, 'ab67616d0000b273') : '';
+  }
+
+  function decorate(m){
+    var t = track();
+    if (t && !t.cover) { t = Object.assign({}, t); t.cover = pageCover(); }
+    if (t && !t.album && /\/album\//.test(location.pathname)) {
+      var et = document.querySelector('[data-testid="entityTitle"]');
+      if (et) { t = Object.assign({}, t); t.album = (et.textContent || '').trim(); }
+    }
+    if (t && !m.querySelector('.sab-menu-head')) {
+      var h = document.createElement('div');
+      h.className = 'sab-menu-head';
+      h.setAttribute('role', 'presentation');
+      var img = document.createElement('img'); img.alt = ''; if (t.cover) img.src = t.cover;
+      var d = document.createElement('div'), b = document.createElement('b'), s = document.createElement('span');
+      b.textContent = t.title || ''; s.textContent = t.artist || '';
+      d.appendChild(b); d.appendChild(s); h.appendChild(img); h.appendChild(d);
+      m.insertBefore(h, m.firstChild);
+    }
+    // "Descargar" (the app's offline mode plays these files)
+    if (t && window.AndBridge && AndBridge.downloadTrack && !m.querySelector('.sab-menu-dl')) {
+      {
+        var c = document.createElement('div');
+        c.className = 'sab-menu-dl encore-text-body-small';
+        c.setAttribute('role', 'menuitem');
+        c.setAttribute('data-encore-id', 'menuRow');
+        c.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="' + DL + '"></path></svg><span>Descargar</span>';
+        c.addEventListener('click', function(e){
+          e.preventDefault(); e.stopPropagation();
+          try {
+            AndBridge.downloadTrack(JSON.stringify({trackId: t.trackId, title: t.title || '', artist: t.artist || '', album: t.album || '',
+              cover: t.cover || '', trackNumber: t.trackNumber || 0, discNumber: t.discNumber || 0, year: t.year || 0}));
+          } catch (x) {}
+          close();
+        }, true);
+        var head = m.querySelector('.sab-menu-head');
+        m.insertBefore(c, head ? head.nextSibling : m.firstChild);
+      }
+    }
+  }
+
+  var dim = null;
+  // hide the app's own overlays (player bar, mascot) that use the top z-index while a menu is open
+  function cover(on){
+    if (!on) { [].forEach.call(document.querySelectorAll('[data-sab-hid]'), function(e){ e.removeAttribute('data-sab-hid'); }); return; }
+    [].forEach.call(document.body.children, function(e){
+      if (e.id === 'sab-menu-dim' || e.hasAttribute('data-tippy-root') || e.hasAttribute('data-sab-hid')) return;
+      var cs = getComputedStyle(e);
+      if (cs.position === 'fixed' && +cs.zIndex >= 2147483000) e.setAttribute('data-sab-hid', '');
+    });
+  }
+  function sync(){
+    var m = menu();
+    if (m) {
+      decorate(m);
+      if (!dim) {
+        dim = document.createElement('div');
+        dim.id = 'sab-menu-dim';
+        // close on the first touch, but keep the backdrop a moment so the same tap's click/up never reaches the page
+        var eat = function(e){ e.preventDefault(); e.stopPropagation(); };
+        ['pointerup', 'mousedown', 'mouseup', 'click', 'touchend'].forEach(function(n){ dim.addEventListener(n, eat, true); });
+        dim.addEventListener('pointerdown', function(e){ eat(e); close(); }, true);
+        document.body.appendChild(dim);
+      }
+      cover(true);
+      notify(true);
+    } else {
+      if (dim) { var d = dim; dim = null; d.style.background = 'transparent'; setTimeout(function(){ d.remove(); }, 450); }
+      cover(false);
+      notify(false);
+      window.__splMenuTrack = window.__splMenuTrack && document.querySelector('[data-context-menu-open="true"]') ? window.__splMenuTrack : null;
+    }
+  }
+  // only body's direct children change when a menu opens/closes (tippy roots are appended to body)
+  var pend = 0;
+  new MutationObserver(function(){
+    if (pend) return;
+    pend = setTimeout(function(){ pend = 0; sync(); }, 30);
+  }).observe(document.body, {childList: true});
+  // the menu content arrives a moment after its root
+  document.addEventListener('click', function(e){
+    if (e.target && e.target.closest && e.target.closest('[aria-haspopup="menu"], [data-testid="more-button"]')) {
+      setTimeout(sync, 80); setTimeout(sync, 300);
+    }
+  }, true);
+  document.addEventListener('contextmenu', function(){ setTimeout(sync, 80); setTimeout(sync, 300); }, true);
+})();
+} catch (e) { window.sabLog('error en sabMenuSheet: ' + e); }
+
+// ---------------------------------------------------------------------------------------------
+try {
+// Ahorro con la pantalla apagada (2026-12-06). Xiaomi cierra la parte web si gasta >2 % de CPU con la
+// pantalla apagada, y Android la cierra por "uso excesivo de CPU". Los videos de fondo de las canciones
+// (Canvas) se seguian descodificando con la pantalla apagada: la app solo los paraba al apagarla, no los
+// que empiezan al cambiar de cancion despues. Aqui: con la pagina oculta ningun Canvas puede arrancar,
+// los que suenan se paran, y al volver a la app se reanudan.
+(function sabPower(){
+  if (window.__sabPower) return;
+  window.__sabPower = true;
+  var P = HTMLMediaElement.prototype, play = P.play;
+  function main(v){ try { return !!(window.splMediaEl && window.splMediaEl() === v); } catch (e) { return false; } }
+  function isCanvas(v){
+    if (!v || v.tagName !== 'VIDEO' || main(v)) return false;
+    try {
+      if (v.hasAttribute('loop')) return true;
+      if (v.closest && v.closest('[data-testid*="canvas"], [class*="Canvas"], [class*="canvas"]')) return true;
+      if (v.muted && v.closest && !v.closest('[data-testid="now-playing-bar"]')) return true;
+    } catch (e) {}
+    return false;
+  }
+  P.play = function(){
+    if (document.hidden && isCanvas(this)) { this.__sabHeld = true; return Promise.resolve(); }
+    return play.apply(this, arguments);
+  };
+  function park(){
+    var n = 0;
+    document.querySelectorAll('video').forEach(function(v){
+      if (isCanvas(v) && !v.paused) { v.__sabHeld = true; try { v.pause(); n++; } catch (e) {} }
+    });
+    return n;
+  }
+  function resume(){
+    document.querySelectorAll('video').forEach(function(v){
+      if (!v.__sabHeld) return;
+      v.__sabHeld = false;
+      try { var p = play.call(v); if (p && p.catch) p.catch(function(){}); } catch (e) {}
+    });
+  }
+  window.sabParkCanvas = park;
+  document.addEventListener('visibilitychange', function(){ if (document.hidden) park(); else resume(); });
+  setInterval(function(){ if (document.hidden) park(); }, 15000);
+  if (document.hidden) park();
+})();
+} catch (e) { window.sabLog('error en sabPower: ' + e); }
+
+// ---------------------------------------------------------------------------------------------
+try {
+// Menos trabajo cada segundo (2026-12-06). La pagina avisaba a la app nativa de la posicion de la cancion
+// CADA segundo; la app reconstruia el estado del reproductor para Android Auto, la notificacion, el
+// Bluetooth y el widget cada vez. Android ya calcula la posicion solo (sabe a que velocidad avanza), asi que
+// solo hace falta avisar cuando algo cambia, al saltar a otro punto, o cada 30 s para corregir.
+(function sabPosThrottle(){
+  var S = {key: null, pos: 0, at: 0, playing: false, n: 0, sent: 0};
+  window.__sabPosStats = S;
+  function wrap(){
+    var orig = window.updMedia;
+    if (typeof orig !== 'function' || orig.__sabPos) return;
+    var w = function(){
+      S.n++;
+      var key, now = Date.now(), pos = window.position;
+      try { key = [window.track, window.artist, window.playing, window.repmode, window.isfav, window.shuffle, window.duration, window.cover].join('|'); }
+      catch (e) { return orig.apply(this, arguments); }
+      var exp = S.pos + (S.playing ? now - S.at : 0);
+      var need = key !== S.key || window.__sabLyricsOn || !S.at || typeof pos !== 'number' ||
+        Math.abs(pos - exp) > 2500 || now - S.at > 30000;
+      if (!need) return;
+      S.key = key; S.pos = typeof pos === 'number' ? pos : 0; S.at = now; S.playing = window.playing === true; S.sent++;
+      return orig.apply(this, arguments);
+    };
+    w.__sabPos = true;
+    w.__sabOrig = orig;
+    window.updMedia = w;
+  }
+  wrap();
+  if (!window.__sabPosIv) window.__sabPosIv = setInterval(wrap, 5000);
+})();
+} catch (e) { window.sabLog('error en sabPosThrottle: ' + e); }
+
+// ---------------------------------------------------------------------------------------------
+try {
+// Cambio de cancion sin tirones (2026-12-06). La app manda connect-state / track-playback / melody por
+// AndBridge.nFetch, que es una llamada SINCRONA: la pagina entera se quedaba congelada mientras esperaba a
+// internet (~1,6 s en cada cambio de cancion). Las versiones nuevas de la app tienen AndBridge.sabFetch, la
+// misma peticion pero en segundo plano; con la app vieja esto no hace nada y sigue como antes.
+(function sabFetchAsync(){
+  if (!window.AndBridge || typeof AndBridge.sabFetch !== 'function') return;
+  var cbs = {}, n = 0;
+  var S = window.__sabFetchStats = {async: 0, done: 0, timeouts: 0};
+  window.__sabFetchDone = function(id, raw){
+    var c = cbs[id];
+    if (!c) return;
+    delete cbs[id];
+    S.done++;
+    c(raw);
+  };
+  function nativeFetch(url, optsJson){
+    return new Promise(function(resolve){
+      var id = 'f' + (++n);
+      var t = setTimeout(function(){
+        if (!cbs[id]) return;
+        delete cbs[id];
+        S.timeouts++;
+        resolve(JSON.stringify({status: 0, body: 'timeout'}));
+      }, 45000);
+      cbs[id] = function(raw){ clearTimeout(t); resolve(raw); };
+      S.async++;
+      AndBridge.sabFetch(id, String(url), optsJson);
+    });
+  }
+  // same as the app's mngFetch (ClassicBridge.js), only the native call is awaited instead of blocking
+  var mng = async function(url, opts){
+    var o = opts || {};
+    var h = o.headers || {};
+    var headers = {};
+    if (typeof h.forEach === 'function') {
+      h.forEach(function(v, k){ headers[k] = v; });
+    } else if (typeof h.get === 'function') {
+      try {
+        headers['Authorization'] = h.get('Authorization');
+        headers['Client-Token'] = h.get('Client-Token');
+        headers['Content-Type'] = h.get('Content-Type');
+      } catch (e) {}
+    } else {
+      headers = h;
+    }
+    var body = null;
+    if (o.body) body = (typeof o.body === 'string') ? o.body : JSON.stringify(o.body);
+    var raw = await nativeFetch(url, JSON.stringify({method: o.method || 'GET', headers: headers, body: body}));
+    var data;
+    try { data = JSON.parse(raw); }
+    catch (e) { throw new Error('Bad native response: ' + raw); }
+    if (!data || data.status === 0) throw new Error('network error: ' + (data ? data.body : 'unknown'));
+    return {
+      status: data.status,
+      ok: data.status >= 200 && data.status < 300,
+      headers: new Headers(data.headers || {}),
+      url: url,
+      json: function(){ return Promise.resolve(JSON.parse(data.body || '{}')); },
+      text: function(){ return Promise.resolve(data.body || ''); },
+      arrayBuffer: function(){ return Promise.resolve(new TextEncoder().encode(data.body || '').buffer); },
+      clone: function(){ return this; }
+    };
+  };
+  mng.__sabAsync = true;
+  // only where the app uses the native path at all (window.mngFetch exists)
+  function wrap(){ if (window.mngFetch && !window.mngFetch.__sabAsync) window.mngFetch = mng; }
+  wrap();
+  if (!window.__sabFetchIv) window.__sabFetchIv = setInterval(wrap, 5000); // the app may inject its own again
+})();
+} catch (e) { window.sabLog('error en sabFetchAsync: ' + e); }
 
 // ---------------------------------------------------------------------------------------------
 // Vigilante anti-cuelgues (2026-11-14): con la pantalla apagada el reproductor web a veces se
