@@ -11,7 +11,7 @@
 //
 // Debe ser seguro ejecutarlo varias veces.
 
-var SAB_HOTFIX_VER = '2026-12-06b';
+var SAB_HOTFIX_VER = '2026-12-06c';
 
 // ---------------------------------------------------------------------------------------------
 // Registro comun (se ve en el panel de la llave) y version del parche
@@ -408,35 +408,62 @@ try {
 } catch (e) { window.sabLog('error en sabFetchAsync: ' + e); }
 
 // ---------------------------------------------------------------------------------------------
-// Vigilante anti-cuelgues (2026-11-14): con la pantalla apagada el reproductor web a veces se
-// queda "sonando" sin avanzar o atascado al final de una cancion, y el boton del auricular ya no
-// hace nada. Si la musica deberia sonar (la ultima orden fue play) y no avanza, la recupera:
-//   1) pausa+play   2) siguiente cancion si esta atascada al final   3) recarga y sigue sonando.
-// Nunca pelea contra una pausa tuya (auricular, desconexion BT, coche) ni contra otro dispositivo.
-// Guarda un registro en localStorage 'sab_watch_log' para diagnosticar luego.
+// Vigilante anti-cuelgues (2026-11-14, v2 2026-12-06c): con la pantalla apagada el reproductor web
+// a veces se queda "sonando" sin avanzar, y el boton del auricular ya no hace nada. Si la musica
+// deberia sonar y no avanza, la recupera: 1) pausa+play  2) siguiente cancion  3) recarga.
+// v2: una pausa NUNCA se deshace sola. Antes, si pausabas desde un sitio que el vigilante no veia
+// (boton de Spotify, o la app volvia a meter su script y le quitaba el "chivato"), al minuto le
+// volvia a dar a play. Ahora solo actua si el reproductor dice "sonando" y la cancion no avanza.
 try {
-(function sabWatchdog(){
-  if (window.__sabWatch) return;
+(function sabWatchdog2(){
+  if (window.__sabWatch2) return;
   if (typeof window.actPlayPause !== 'function' || typeof window.splIsPlaying !== 'function') {
-    setTimeout(sabWatchdog, 3000);
+    setTimeout(sabWatchdog2, 3000);
     return;
   }
+  window.__sabWatch2 = true;
   window.__sabWatch = true;
-  var S = window.__sabWatchState = {want: false, lastPos: -1, sameSince: 0, step: 0, lastAct: 0, userPauseAt: 0};
+  // retire the first version if it is still running in this page (it re-played paused music)
+  var old = window.__sabWatchState;
+  if (old) { try { Object.defineProperty(old, 'want', {get: function(){ return false; }, set: function(){}, configurable: true}); } catch (e) {} }
+  var S = window.__sabWatchState2 = {want: false, lastPos: -1, sameSince: 0, step: 0, lastAct: 0, userPauseAt: 0, base: 0, selfUntil: 0, rewraps: 0, resumeUntil: 0};
   var TICK = 5000, STUCK = 25000, GAP = 20000;
 
   function log(m){ try { window.sabLog(m); } catch (e) {} }
   window.sabWatchLog = function(){ try { return JSON.parse(localStorage.getItem('sab_watch_log') || '[]'); } catch (e) { return []; } };
 
-  // remember what the user asked for (headset / car / notification all go through actPlayPause)
-  var orig = window.actPlayPause;
-  window.actPlayPause = function(play){
+  function intent(play){
     if (play === false) { S.want = false; S.userPauseAt = Date.now(); }
     else if (play === true) { S.want = true; S.step = 0; S.sameSince = Date.now(); }
     else { S.want = !(window.splIsPlaying() === true); if (!S.want) S.userPauseAt = Date.now(); }
-    return orig.apply(this, arguments);
-  };
-  window.actPlayPause.__sabWatched = true;
+  }
+  // headset / car / notification / the app's own buttons all go through actPlayPause; the app
+  // re-injects its player script now and then, which replaces it -> check and re-wrap every tick
+  function wrap(){
+    var cur = window.actPlayPause;
+    if (typeof cur !== 'function' || cur.__sabWatched2) return;
+    var w = function(play){ intent(play); return cur.apply(this, arguments); };
+    w.__sabWatched2 = true;
+    w.__sabInner = cur;
+    window.actPlayPause = w;
+    if (S.rewraps++) log('play/pausa: chivato recolocado');
+  }
+  wrap();
+  // the raw function, for our own recovery actions (they must not change the user's intent)
+  function act(play){
+    S.selfUntil = Date.now() + 4000;
+    var f = window.actPlayPause;
+    while (f && f.__sabInner) f = f.__sabInner;
+    return (f || window.actPlayPause)(play);
+  }
+  // Spotify's own play/pause button (big player): real taps only, not the app's programmatic clicks
+  document.addEventListener('click', function(e){
+    try {
+      if (!e.isTrusted || Date.now() < S.selfUntil) return;
+      var b = e.target && e.target.closest && e.target.closest('[data-testid=control-button-playpause]');
+      if (b) intent(undefined);
+    } catch (x) {}
+  }, true);
 
   function pos(){
     var r = document.querySelector('div[data-testid=playback-progressbar] input[type=range]');
@@ -450,61 +477,71 @@ try {
       if (Date.now() - last < 120000) { log('recarga omitida (hubo otra hace poco)'); return; }
       sessionStorage.setItem('sab_recover_at', String(Date.now()));
       sessionStorage.setItem('sab_pending_play', JSON.stringify({req: {resume: true}, t: Date.now()}));
+      saveIntent();
     } catch (e) {}
     log('recargando el reproductor y reanudando');
     location.reload();
   }
 
+  var pausedNoted = false;
   function tick(){
     try {
+      wrap();
       var now = Date.now(), playing = window.splIsPlaying(), q = pos();
       // follow what is really happening when the user starts music from the app itself
       if (playing === true && !S.want && now - S.userPauseAt > 3000) { S.want = true; S.step = 0; }
-      if (!S.want || remote() || q.p < 0) { S.lastPos = q.p; S.sameSince = now; return; }
-      // only forward movement proves it plays; a jump back to 0 is just a (maybe frozen) new track
-      // after an action it must really play again (3 s+), not just tick a few ms and stop
+      // paused (by the user, a call, another device...): never press play by ourselves
+      if (playing !== true && S.want && now - S.lastAct > 15000 && now > S.resumeUntil) {
+        if (!pausedNoted) { log('pausado (no lo reanudo yo)'); pausedNoted = true; }
+        S.want = false; S.step = 0;
+      }
+      if (playing === true) pausedNoted = false;
+      if (!S.want || playing !== true || remote() || q.p < 0) { S.lastPos = q.p; S.sameSince = now; return; }
+      // only forward movement proves it plays; after an action it must really play again (3 s+)
       if (q.p > S.lastPos && S.lastPos >= 0 && S.step && q.p - S.base < 3000) { S.lastPos = q.p; return; }
       if (q.p > S.lastPos && S.lastPos >= 0) { S.lastPos = q.p; S.sameSince = now; if (S.step) log('recuperado (paso ' + S.step + ')'); S.step = 0; return; }
       if (q.p !== S.lastPos) { S.lastPos = q.p; if (S.step === 0) S.sameSince = now; return; }
       var stuck = now - S.sameSince;
-      // stopped on its own (not frozen while "playing"): wait longer, it may be a phone call
-      if (stuck < (playing === true ? STUCK : 60000) || now - S.lastAct < (playing === true ? GAP : 60000)) return;
+      if (stuck < STUCK || now - S.lastAct < GAP) return;
       S.lastAct = now;
       S.base = q.p;
       var atEnd = q.d > 0 && q.p >= q.d - 2500;
       S.step++;
       if (S.step === 1) {
-        log('parado ' + Math.round(stuck / 1000) + 's (pos ' + q.p + '/' + q.d + ', sonando=' + playing + ') -> ' + (atEnd ? 'siguiente' : 'pausa+play'));
+        log('sonando pero parado ' + Math.round(stuck / 1000) + 's (pos ' + q.p + '/' + q.d + ') -> ' + (atEnd ? 'siguiente' : 'pausa+play'));
         try { AndBridge.wakeUp(); } catch (e) {}
-        if (atEnd) window.actSkipForward();
-        else if (playing === true) { orig(false); setTimeout(function(){ orig(true); }, 1500); }
-        else orig(true);
+        if (atEnd) { S.selfUntil = now + 4000; window.actSkipForward(); }
+        else { act(false); setTimeout(function(){ act(true); }, 1500); }
       } else if (S.step === 2) {
         log('sigue parado -> siguiente cancion');
+        S.selfUntil = now + 4000;
         window.actSkipForward();
-        setTimeout(function(){ if (window.splIsPlaying() !== true) orig(true); }, 2500);
+        setTimeout(function(){ if (window.splIsPlaying() !== true) act(true); }, 2500);
       } else {
         reloadAndResume();
         S.step = 0;
       }
     } catch (e) { log('error ' + e); }
   }
-  // remember the intent so a page reload after Xiaomi kills the WebView ("ScreenOffCPUCheckKill") keeps playing
-  function saveIntent(){ try { localStorage.setItem('sab_intent', JSON.stringify({want: S.want, t: Date.now()})); } catch (e) {} }
+  // remember the intent so a page reload after Xiaomi kills the WebView keeps playing (and a paused
+  // player stays paused)
+  function saveIntent(){ try { localStorage.setItem('sab_intent2', JSON.stringify({want: S.want, t: Date.now()})); } catch (e) {} }
   setInterval(function(){ tick(); saveIntent(); }, TICK);
-  var prev = null;
-  try { prev = JSON.parse(localStorage.getItem('sab_intent') || 'null'); } catch (e) {}
+  function read(k){ try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
+  // "Reparar Spoti" (car) still writes the old key right before reloading
+  var prev = read('sab_intent2'), carfix = read('sab_intent');
+  if (carfix && carfix.want && (!prev || carfix.t > prev.t)) prev = carfix;
   if (window.splIsPlaying() === true) S.want = true;
   else if (prev && prev.want && Date.now() - prev.t < 5 * 60000) {
-    S.want = true; S.sameSince = Date.now();
+    S.want = true; S.sameSince = Date.now(); S.resumeUntil = Date.now() + 65000;
     log('el reproductor se reinicio mientras sonaba -> reanudando');
     var n = 0, iv = setInterval(function(){
       n++;
-      if (window.splIsPlaying() === true || n > 40) { clearInterval(iv); return; }
-      if (window.pBtn && window.spotDevId && n % 4 === 1) { try { AndBridge.wakeUp(); } catch (e) {} orig(true); }
+      if (window.splIsPlaying() === true || n > 40 || !S.want) { clearInterval(iv); return; }
+      if (window.pBtn && window.spotDevId && n % 4 === 1) { try { AndBridge.wakeUp(); } catch (e) {} S.lastAct = Date.now(); act(true); }
     }, 1500);
   }
-  log('vigilante activo');
+  log('vigilante v2 activo');
 
   // reCAPTCHA is only needed to log in, but keeps running and burns CPU with the screen off
   setInterval(function(){
@@ -512,7 +549,7 @@ try {
     try { document.querySelectorAll('iframe[src*="recaptcha"]').forEach(function(f){ f.remove(); }); } catch (e) {}
   }, 30000);
 })();
-} catch (e) { window.sabLog('error en sabWatchdog: ' + e); }
+} catch (e) { window.sabLog('error en sabWatchdog2: ' + e); }
 
 // ---------------------------------------------------------------------------------------------
 // Volumen atascado bajo (2026-12-02): la app baja la musica mientras Google Maps habla, pero Maps
@@ -545,6 +582,66 @@ try {
   window.sabLog('proteccion de volumen activa');
 })();
 } catch (e) { window.sabLog('error en sabDuckGuard: ' + e); }
+
+// ---------------------------------------------------------------------------------------------
+// Volumen que se queda bajo y no sube (2026-12-06c). Ademas de la bajada por Maps/asistente (ver
+// sabDuckGuard), vigila el volumen real de la musica: si baja de golpe sin que hayas tocado una
+// barra de volumen y se queda bajo mas de 20 s, lo devuelve a como estaba. Todo queda en el registro
+// del panel de la llave ("volumen ...") para saber de donde vino si vuelve a pasar.
+try {
+(function sabVolWatch(){
+  if (window.__sabVolWatch) return;
+  if (typeof window.splMediaEl !== 'function') { setTimeout(sabVolWatch, 3000); return; }
+  window.__sabVolWatch = true;
+  var V = window.__sabVol = {good: -1, last: -1, lowSince: 0, userAt: 0, ducked: false, fixes: 0, lastFixLog: -1e15};
+  function log(m){ try { window.sabLog(m); } catch (e) {} }
+  function pct(v){ return Math.round(v * 100) + '%'; }
+  // know whether the app's "voice is speaking" duck is on (that one is expected to be low)
+  function wrapDuck(){
+    var d = window.__splDuck;
+    if (typeof d !== 'function' || d.__sabVolW) return;
+    var w = function(on){ V.ducked = !!on; return d.apply(this, arguments); };
+    w.__sabVolW = true; w.__sabGuard = d.__sabGuard;
+    window.__splDuck = w;
+  }
+  // a real touch on any volume bar (the app's or Spotify's) = the user chose the new volume
+  function userVol(e){
+    try {
+      if (!e.isTrusted) return;
+      var t = e.target;
+      if (t && t.closest && (t.closest('#spl-vol') || t.closest('[data-testid=volume-bar]') || t.closest('[data-testid=volume-bar-toggle-mute-button]'))) V.userAt = Date.now();
+    } catch (x) {}
+  }
+  ['pointerdown', 'input', 'keydown', 'wheel'].forEach(function(n){ document.addEventListener(n, userVol, true); });
+  function tick(){
+    try {
+      wrapDuck();
+      var m = window.splMediaEl(), now = Date.now();
+      if (!m) return;
+      var v = m.volume;                      // the app's duck keeps this at the level Spotify asked for
+      if (!(v >= 0 && v <= 1)) return;
+      var user = now - V.userAt < 15000;
+      if (V.last >= 0 && Math.abs(v - V.last) >= 0.1) {
+        log('volumen ' + pct(V.last) + ' -> ' + pct(v) + (user ? ' (tocaste la barra)' : ' (solo)') + (V.ducked ? ' [voz hablando]' : '') + (m.muted ? ' [silencio]' : ''));
+      }
+      V.last = v;
+      if (user || V.good < 0) { V.good = v; V.lowSince = 0; return; }
+      if (v >= V.good - 0.05) { if (v > V.good) V.good = v; V.lowSince = 0; return; }
+      // lower than the user's level and nobody touched a volume bar
+      if (!V.lowSince) V.lowSince = now;
+      if (now - V.lowSince < 20000) return;
+      V.fixes++;
+      if (now - V.lastFixLog > 60000) { log('volumen atascado en ' + pct(v) + ' -> vuelvo a ' + pct(V.good)); V.lastFixLog = now; }
+      m.volume = V.good;
+      V.last = V.good;
+      if (m.muted && !V.ducked) m.muted = false;
+      V.lowSince = 0;
+    } catch (e) {}
+  }
+  setInterval(tick, 5000);
+  log('vigilante de volumen activo');
+})();
+} catch (e) { window.sabLog('error en sabVolWatch: ' + e); }
 
 // ---------------------------------------------------------------------------------------------
 // Boton "Reparar Spoti" en Android Auto (2026-12-02): fila con una llave inglesa arriba del todo en
