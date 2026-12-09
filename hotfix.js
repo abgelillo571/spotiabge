@@ -11,7 +11,7 @@
 //
 // Debe ser seguro ejecutarlo varias veces.
 
-var SAB_HOTFIX_VER = '2026-12-09a';
+var SAB_HOTFIX_VER = '2026-12-09b';
 
 // ---------------------------------------------------------------------------------------------
 // Registro comun (se ve en el panel de la llave) y version del parche
@@ -787,63 +787,24 @@ try {
 } catch (e) { window.sabLog('error en sabCarRepair: ' + e); }
 
 // ---------------------------------------------------------------------------------------------
-// Hora en punto (2026-11-14): mientras suena musica, a cada hora en punto una voz dice la hora
-// ("Son las tres de la tarde en punto") bajando un momento la musica. Se activa/desactiva en el
-// panel de la llave ("Decir la hora en punto"); al activarlo dice la hora actual como prueba.
+// Hora en punto QUITADA (2026-12-09): no se usaba y coincidia con las bajadas de volumen en el coche
+// (en Android Auto el aviso de la hora va por el canal del GPS). Se apaga para siempre y se quita su
+// boton del panel de la llave.
 try {
-(function sabHourly(){
-  if (window.__sabHourly) return;
-  window.__sabHourly = true;
-  var BASE = 'https://raw.githubusercontent.com/abgelillo571/spotiabge/main/hora/';
-  // newer app builds speak the hour natively (works with the screen off and in offline mode)
-  var NATIVE = !!(window.AndBridge && typeof AndBridge.sabSayHourNow === 'function');
-  function on(){
-    if (NATIVE) { try { return AndBridge.sabGetPref('SabHora') !== 'false'; } catch (e) { return true; } }
-    try { return localStorage.getItem('sab_hora') !== 'off'; } catch (e) { return true; }
-  }
-  function setOn(v){
-    if (NATIVE) { try { AndBridge.sabSetPref('SabHora', v ? 'true' : 'false'); } catch (e) {} return; }
-    try { localStorage.setItem('sab_hora', v ? 'on' : 'off'); } catch (e) {}
-  }
-  function say(h){
-    if (NATIVE) { try { AndBridge.sabSayHourNow(); } catch (e) {} return; }
-    var a = new Audio(BASE + (h < 10 ? '0' : '') + h + '.mp3');
-    var m = null, v = 1;
-    try { m = window.splMediaEl && window.splMediaEl(); if (m) { v = m.volume; m.volume = Math.min(v, 0.25); } } catch (e) {}
-    var back = function(){ try { if (m) m.volume = v; } catch (e) {} };
-    a.onended = back; a.onerror = back;
-    setTimeout(back, 8000);
-    var p = a.play(); if (p && p.catch) p.catch(back);
-  }
-  window.sabSayHour = function(){ say(new Date().getHours()); };
-  var last = -1;
-  try { last = +(localStorage.getItem('sab_hora_last') || -1); } catch (e) {}
-  if (!NATIVE) setInterval(function(){
-    var d = new Date(), key = d.getDate() * 100 + d.getHours();
-    if (d.getMinutes() > 1 || key === last || !on()) return;
-    if (!(window.splIsPlaying && window.splIsPlaying() === true)) return;
-    last = key;
-    try { localStorage.setItem('sab_hora_last', String(key)); } catch (e) {}
-    say(d.getHours());
-  }, 15000);
-  // switch in the repair panel (shadow DOM of #sab-host)
+(function sabNoHour(){
+  try { if (window.AndBridge && typeof AndBridge.sabSetPref === 'function') AndBridge.sabSetPref('SabHora', 'false'); } catch (e) {}
+  try { localStorage.setItem('sab_hora', 'off'); } catch (e) {}
+  window.sabSayHour = function(){};
+  if (window.__sabNoHour) return;
+  window.__sabNoHour = true;
+  window.sabLog('hora en punto quitada');
   setInterval(function(){
-    var h = document.getElementById('sab-host'), r = h && h.shadowRoot, card = r && r.querySelector('.card');
-    if (!card || r.querySelector('[data-a=hora]')) return;
-    var b = document.createElement('button');
-    b.className = 'b s'; b.setAttribute('data-a', 'hora');
-    var hint = document.createElement('div'); hint.className = 'hint';
-    hint.textContent = 'Una voz dice la hora cada hora en punto mientras suena la musica.';
-    var label = function(){ b.textContent = 'Decir la hora en punto: ' + (on() ? 'activado' : 'desactivado'); };
-    label();
-    b.addEventListener('click', function(e){
-      e.stopPropagation();
-      setOn(!on());
-      label();
-      if (on()) window.sabSayHour();
-    });
-    var det = card.querySelector('details');
-    card.insertBefore(hint, det); card.insertBefore(b, hint);
-  }, 2000);
+    var h = document.getElementById('sab-host'), r = h && h.shadowRoot;
+    var b = r && r.querySelector('[data-a=hora]');
+    if (!b) return;
+    var hint = b.nextElementSibling;
+    if (hint && hint.className === 'hint' && /hora/.test(hint.textContent)) hint.remove();
+    b.remove();
+  }, 1000);
 })();
-} catch (e) { window.sabLog('error en sabHourly: ' + e); }
+} catch (e) { window.sabLog('error en sabNoHour: ' + e); }
