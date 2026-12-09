@@ -11,7 +11,7 @@
 //
 // Debe ser seguro ejecutarlo varias veces.
 
-var SAB_HOTFIX_VER = '2026-12-06c';
+var SAB_HOTFIX_VER = '2026-12-09a';
 
 // ---------------------------------------------------------------------------------------------
 // Registro comun (se ve en el panel de la llave) y version del parche
@@ -550,6 +550,68 @@ try {
   }, 30000);
 })();
 } catch (e) { window.sabLog('error en sabWatchdog2: ' + e); }
+
+// ---------------------------------------------------------------------------------------------
+// Anuncio atascado (2026-12-09). La app cambia el audio de los anuncios por un silencio corto, asi
+// que pasan rapido; pero a veces el reproductor se queda parado en el anuncio y ya no sigue. Si lo
+// que suena es un audio corto (anuncio, < 90 s, no una cancion normal) y lleva 12 s sin avanzar,
+// sin que tu hayas pausado: 1) play / siguiente  2) recarga el reproductor y sigue con la musica.
+try {
+(function sabAdUnstick(){
+  if (window.__sabAdUnstick) return;
+  if (typeof window.splMediaEl !== 'function' || !window.__sabWatchState2) { setTimeout(sabAdUnstick, 3000); return; }
+  window.__sabAdUnstick = true;
+  var W = window.__sabWatchState2;
+  var A = window.__sabAd = {src: '', seenAt: 0, t: -1, since: 0, step: 0, lastAct: 0};
+  function log(m){ try { window.sabLog(m); } catch (e) {} }
+  function adEl(){
+    // normal songs play through MediaSource (blob:), the replaced ads are plain short files
+    var q = document.querySelectorAll('audio,video'), best = null;
+    for (var i = 0; i < q.length; i++) {
+      var e = q[i], s = e.currentSrc || e.src || '';
+      if (s && /^blob:/.test(s) && !e.paused) return null;   // a normal song is playing: an old ad element is just left over
+      if (!s || /^blob:/.test(s)) continue;
+      if (!(e.duration > 0 && e.duration < 90)) continue;
+      if (!best || (best.paused && !e.paused)) best = e;
+    }
+    return best;
+  }
+  function tick(){
+    try {
+      var now = Date.now(), e = adEl();
+      if (!e) { A.src = ''; A.step = 0; return; }
+      var s = e.currentSrc || e.src;
+      if (s !== A.src) { A.src = s; A.seenAt = now; A.t = e.currentTime; A.since = now; A.step = 0; return; }
+      if (window.splIsPlaying && window.splIsPlaying() === true && !e.paused && !e.ended && e.currentTime !== A.t) { A.t = e.currentTime; A.since = now; return; }
+      if (e.currentTime !== A.t) { A.t = e.currentTime; A.since = now; return; }
+      if (W.userPauseAt > A.seenAt) return;                // you paused during the ad: leave it
+      if (now - A.since < 12000 || now - A.lastAct < 12000) return;
+      A.lastAct = now; A.step++;
+      if (A.step === 1) {
+        log('anuncio atascado (' + (e.ended ? 'terminado' : e.paused ? 'pausado' : 'parado') + ') -> play/siguiente');
+        try { AndBridge.wakeUp(); } catch (x) {}
+        W.selfUntil = now + 4000;
+        if (e.ended) { try { window.actSkipForward(); } catch (x) {} }
+        else { try { var p = e.play(); if (p && p.catch) p.catch(function(){}); } catch (x) {} }
+        setTimeout(function(){ try { if (window.splIsPlaying() !== true) { W.want = true; window.actPlayPause(true); } } catch (x) {} }, 1500);
+      } else {
+        A.step = 0;
+        var last = 0;
+        try { last = +(sessionStorage.getItem('sab_ad_reload_at') || 0); } catch (x) {}
+        if (last && now - last < 180000) { log('anuncio sigue atascado (ya recargue hace poco, espero)'); A.lastAct = now + 60000; return; }
+        log('anuncio sigue atascado -> recargo y sigo con la musica');
+        try {
+          sessionStorage.setItem('sab_ad_reload_at', String(now));
+          localStorage.setItem('sab_intent2', JSON.stringify({want: true, t: Date.now()}));
+          sessionStorage.setItem('sab_pending_play', JSON.stringify({req: {resume: true}, t: Date.now()}));
+        } catch (x) {}
+        location.reload();
+      }
+    } catch (x) {}
+  }
+  setInterval(tick, 3000);
+})();
+} catch (e) { window.sabLog('error en sabAdUnstick: ' + e); }
 
 // ---------------------------------------------------------------------------------------------
 // Volumen atascado bajo (2026-12-02): la app baja la musica mientras Google Maps habla, pero Maps
