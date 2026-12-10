@@ -11,7 +11,7 @@
 //
 // Debe ser seguro ejecutarlo varias veces.
 
-var SAB_HOTFIX_VER = '2026-12-09b';
+var SAB_HOTFIX_VER = '2026-12-10a';
 
 // ---------------------------------------------------------------------------------------------
 // Registro comun (se ve en el panel de la llave) y version del parche
@@ -550,6 +550,38 @@ try {
   }, 30000);
 })();
 } catch (e) { window.sabLog('error en sabWatchdog2: ' + e); }
+
+// ---------------------------------------------------------------------------------------------
+// Volumen bajo en el coche (2026-12-10). El silencio que sustituye a cada anuncio duraba 1 s y Chromium
+// trata un audio de 5 s o menos como un aviso: pide a Android "baja el resto" (igual que el GPS) y el
+// coche se quedaba con la musica baja hasta reconectar Android Auto. Desde abge.6 ese silencio dura 6 s
+// (cuenta como musica normal) y aqui se pasa a 8x para que el anuncio siga durando menos de 1 s.
+// Con la app anterior (silencio de 1 s) no hace nada.
+try {
+(function sabAdFast(){
+  if (window.__sabAdFast) return;
+  window.__sabAdFast = {ads: 0, short: 0, src: ''};
+  var F = window.__sabAdFast;
+  function go(ev){
+    try {
+      var e = ev.target, s = e && (e.currentSrc || e.src) || '';
+      var ad = s && !/^(blob|data):/.test(s) && e.duration > 0 && e.duration < 6.5;
+      if (!ad) {                               // a real song in the same player: never keep the ad's speed
+        if (e.__sabFast && s !== e.__sabFast && e.playbackRate === 8) e.playbackRate = 1;
+        if (s && s !== e.__sabFast) e.__sabFast = '';
+        return;
+      }
+      if (s !== F.src) {
+        F.src = s; F.ads++;
+        if (e.duration <= 5) { F.short++; window.sabLog('anuncio con silencio corto (instala abge.6: esto baja el volumen en el coche)'); }
+        else window.sabLog('anuncio pasado rapido');
+      }
+      if (e.duration > 5 && e.playbackRate !== 8) { e.__sabFast = s; e.playbackRate = 8; }
+    } catch (x) {}
+  }
+  ['loadedmetadata', 'playing', 'ratechange'].forEach(function(n){ document.addEventListener(n, go, true); });
+})();
+} catch (e) { window.sabLog('error en sabAdFast: ' + e); }
 
 // ---------------------------------------------------------------------------------------------
 // Anuncio atascado (2026-12-09). La app cambia el audio de los anuncios por un silencio corto, asi
